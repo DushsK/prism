@@ -1,0 +1,137 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Data Explorer column inspection tests</title>
+<!-- From web/: npm run dev, then open /tests/column-inspector.html. No backend needed. -->
+<pre id="results"></pre>
+<div id="root"></div>
+<script type="module">
+  import { act, createElement } from "react";
+  import { createRoot } from "react-dom/client";
+  import { api } from "../src/api";
+  import DataExplorer from "../src/components/DataExplorer";
+
+  window.IS_REACT_ACT_ENVIRONMENT = true;
+  const results = document.querySelector("#results");
+  const view = document.querySelector("#root");
+  const root = createRoot(view);
+  const columns = ["A", "B"].map(id => ({
+    id, name: "Field " + id, role: "dimension", dtype: "string",
+    null_count: 0, notes: [], sample_values: [],
+  }));
+
+  // Control the completion order without timers, including repeat requests for the same ID.
+  let latest;
+  api.columnProfile = (version, column) => new Promise((resolve, reject) => {
+    latest = {
+      succeed: () => act(async () => resolve({ column_name: version + "-" + column, bins: [], stats: {} })),
+      fail: () => act(async () => reject(new Error("Profile failed"))),
+    };
+  });
+  api.previewRows = async () => ({ columns: ["A"], rows: [["preview value"]], total_rows: 1 });
+
+  function check(condition, message) {
+    if (!condition) throw new Error(message);
+  }
+
+  function render(version) {
+    const data = { id: "v" + version, dataset_id: "sample", version, columns,
+      content_hash: "12345678", warnings: [], rows: 1, size_bytes: 50 };
+    return act(async () => root.render(createElement(DataExplorer, { version: data })));
+  }
+
+  function click(label, within = view) {
+    const button = [...within.querySelectorAll("button")].find(b => b.textContent.includes(label));
+    check(button, "Missing button: " + label);
+    return act(async () => button.click());
+  }
+
+  async function inspect(id) {
+    const row = [...view.querySelectorAll("tr")].find(r => r.textContent.includes("Field " + id));
+    check(row, "Missing field: " + id);
+    const previous = latest;
+    await click("Inspect", row);
+    check(latest !== previous, "No new request for " + id);
+    return latest;
+  }
+
+  function expectProfile(name) {
+    const heading = view.querySelector(".col-drawer h2")?.textContent.trim();
+    check(heading === name, "Expected " + name + ", got " + heading);
+    check(!view.textContent.includes("Profile failed"), "Leaked a stale error");
+  }
+
+  async function test(name, run) {
+    await act(async () => root.render(null));
+    await render(1);
+    try {
+      await run();
+      results.textContent += "PASS " + name + "\n";
+    } catch (error) {
+      results.textContent += "FAIL " + name + ": " + error.message + "\n";
+    }
+  }
+
+  for (const outcome of ["succeed", "fail"]) {
+    await test("Older request finishes last: " + outcome, async () => {
+      const a = await inspect("A");
+      const b = await inspect("B");
+      await b.succeed();
+      await a[outcome]();
+      expectProfile("v1-B");
+    });
+  }
+
+  await test("An earlier success cannot finish the next request", async () => {
+    const a = await inspect("A");
+    const b = await inspect("B");
+    await a.succeed();
+    expectProfile("B");
+    check(view.textContent.includes("Computing bounded"), "Stopped loading too soon");
+    await b.succeed();
+    expectProfile("v1-B");
+  });
+
+  await test("Closing and reopening the same column starts a fresh request", async () => {
+    const first = await inspect("A");
+    await click("Close inspector");
+    const second = await inspect("A");
+    await first.fail();
+    expectProfile("A");
+    check(view.textContent.includes("Computing bounded"), "Stopped loading too soon");
+    await second.succeed();
+    expectProfile("v1-A");
+  });
+
+  await test("A reused column ID belongs to the new version", async () => {
+    const old = await inspect("A");
+    await render(2);
+    check(!view.querySelector(".col-drawer"), "Old inspector still open");
+    const current = await inspect("A");
+    await current.succeed();
+    await old.succeed();
+    expectProfile("v2-A");
+  });
+
+  await test("Clear the previous profile and retry a failed selection", async () => {
+    const a = await inspect("A");
+    await a.succeed();
+    const b = await inspect("B");
+    expectProfile("B");
+    await b.fail();
+    check(view.querySelector(".col-drawer")?.textContent.includes("Profile failed"), "Missing error");
+    await click("Retry");
+    await latest.succeed();
+    expectProfile("v1-B");
+  });
+
+  await test("Profile failure stays out of row preview", async () => {
+    const a = await inspect("A");
+    await click("Bounded Row Preview");
+    await a.fail();
+    check(view.textContent.includes("preview value"), "Lost the preview");
+    check(!view.textContent.includes("Profile failed"), "Profile error in preview");
+  });
+
+  await act(async () => root.unmount());
+  document.title = results.textContent.includes("FAIL") ? "FAIL" : "PASS";
+</script>
