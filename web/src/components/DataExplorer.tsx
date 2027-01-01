@@ -17,6 +17,13 @@ function messageOf(error: unknown): string {
   return String(error);
 }
 
+interface Inspection {
+  versionId: string;
+  columnId: string;
+  profile?: ColumnProfile;
+  error?: string;
+}
+
 interface Props {
   version: DatasetVersion | null;
   onVersionPatched?: (version: DatasetVersion) => void;
@@ -26,9 +33,10 @@ interface Props {
 export default function DataExplorer({ version, onVersionPatched, onToast }: Props) {
   const [sub, setSub] = useState<"schema" | "rows">("schema");
   const [schemaSearch, setSchemaSearch] = useState("");
-  const [selectedColId, setSelectedColId] = useState<string | null>(null);
-  const [colProfile, setColProfile] = useState<ColumnProfile | null>(null);
-  const [profileLoading, setProfileLoading] = useState(false);
+  const [inspection, setInspection] = useState<Inspection | null>(null);
+  const active = inspection?.versionId === version?.id ? inspection : null;
+  const selectedColId = active?.columnId;
+  const colProfile = active?.profile;
 
   const [preview, setPreview] = useState<DatasetRowsPreview | null>(null);
   const [offset, setOffset] = useState(0);
@@ -42,8 +50,7 @@ export default function DataExplorer({ version, onVersionPatched, onToast }: Pro
     setOffset(0);
     setSearch("");
     setSchemaSearch("");
-    setSelectedColId(null);
-    setColProfile(null);
+    setInspection(null);
     setError(null);
     setPreview(null);
   }, [version?.id]);
@@ -71,21 +78,15 @@ export default function DataExplorer({ version, onVersionPatched, onToast }: Pro
 
   async function inspectColumn(columnId: string) {
     if (!version) return;
-    if (selectedColId === columnId) {
-      setSelectedColId(null);
-      setColProfile(null);
-      return;
-    }
-    setSelectedColId(columnId);
-    setProfileLoading(true);
-    setError(null);
+    // Reopening the same column starts a new request, even on the same version.
+    const request = { versionId: version.id, columnId };
+    setInspection(request);
     try {
-      setColProfile(await api.columnProfile(version.id, columnId));
+      const profile = await api.columnProfile(version.id, columnId);
+      setInspection((current) => current === request ? { ...request, profile } : current);
     } catch (caught) {
-      setError(messageOf(caught));
-      setColProfile(null);
-    } finally {
-      setProfileLoading(false);
+      const error = messageOf(caught);
+      setInspection((current) => current === request ? { ...request, error } : current);
     }
   }
 
@@ -201,23 +202,31 @@ export default function DataExplorer({ version, onVersionPatched, onToast }: Pro
                 <button
                   type="button"
                   className="btn btn--ghost btn--small"
-                  onClick={() => {
-                    setSelectedColId(null);
-                    setColProfile(null);
-                  }}
+                  onClick={() => setInspection(null)}
                 >
                   Close inspector ×
                 </button>
               </div>
 
-              {profileLoading ? (
+              {active?.error !== undefined ? (
+                <div className="callout callout--warn" role="alert">
+                  {active.error}{" "}
+                  <button
+                    type="button"
+                    className="btn btn--small btn--soft"
+                    onClick={() => void inspectColumn(selectedColId)}
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : !colProfile ? (
                 <p className="muted small">Computing bounded distribution…</p>
-              ) : colProfile?.kind === "redacted" ? (
+              ) : colProfile.kind === "redacted" ? (
                 <div className="callout callout--warn">
                   Values are masked (`{colProfile.pii_type}`) — raw frequencies withheld by PII
                   privacy gate. Distinct values: {colProfile.distinct_count?.toLocaleString() ?? "—"}.
                 </div>
-              ) : colProfile && colProfile.bins.length > 0 ? (
+              ) : colProfile.bins.length > 0 ? (
                 <>
                   {Object.keys(colProfile.stats).length > 0 && (
                     <div className="chips spacer-top-sm">
@@ -382,7 +391,10 @@ export default function DataExplorer({ version, onVersionPatched, onToast }: Pro
                           <button
                             type="button"
                             className={`btn btn--small ${selectedColId === col.id ? "btn--primary" : "btn--soft"}`}
-                            onClick={() => void inspectColumn(col.id)}
+                            onClick={() => {
+                              if (selectedColId === col.id) setInspection(null);
+                              else void inspectColumn(col.id);
+                            }}
                           >
                             {selectedColId === col.id ? "Active" : "Inspect"}
                           </button>
