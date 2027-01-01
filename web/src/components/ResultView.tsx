@@ -59,7 +59,34 @@ export default function ResultView({
   };
   const warnings = [...new Set([...result.warnings, ...analysis.warnings])];
 
-  const drillColumn = baseChart?.x ?? null;
+  const drillColumn = activeChart?.x;
+  const drillIndex = drillColumn ? result.columns.indexOf(drillColumn) : -1;
+  const field = version?.columns.find((c) => c.id === drillColumn || c.name === drillColumn);
+  const drillValues = new Map<string, string | null>();
+  if (
+    onDrillFilter && plan && drillIndex >= 0 &&
+    field && field.role !== "temporal" &&
+    (activeChart?.type === "bar" || activeChart?.type === "line") &&
+    (plan.comparison_period?.group_by ?? plan.group_by).includes(field.id)
+  ) {
+    const applied = new Set(
+      plan.filters.filter((f) => f.column === field.id && f.op === "=").map((f) => String(f.value)),
+    );
+    // ECharts returns a formatted label. Keep its raw value unless two groups share the label.
+    for (const row of result.rows) {
+      const value = row[drillIndex];
+      const label = formatValue(value);
+      const raw = value == null ? null : String(value);
+      const ambiguous = drillValues.has(label) && drillValues.get(label) !== raw;
+      drillValues.set(label, raw?.trim() && !applied.has(raw) && !ambiguous ? raw : null);
+    }
+  }
+  const selectCategory = drillColumn && onDrillFilter && [...drillValues.values()].some(Boolean)
+    ? (label: string) => {
+        const value = drillValues.get(label);
+        if (value != null) onDrillFilter(drillColumn, value);
+      }
+    : undefined;
 
   function handleDownloadPng() {
     if (!chartInstance) return;
@@ -145,15 +172,11 @@ export default function ResultView({
             version={version}
             plan={plan}
             onChartReady={setChartInstance}
-            onSelectCategory={
-              drillColumn && onDrillFilter
-                ? (label) => onDrillFilter(drillColumn, label)
-                : undefined
-            }
+            onSelectCategory={selectCategory}
           />
           <p className="rationale">
             Why this chart: {baseChart?.rationale}
-            {drillColumn && onDrillFilter ? " · Tip: click any bar or point to filter directly by that group." : ""}
+            {selectCategory ? " · Filter by a group using the chart or its button in the table." : ""}
           </p>
         </>
       )}
@@ -172,14 +195,23 @@ export default function ResultView({
           <tbody>
             {rows.map((row, rowIndex) => (
               <tr key={rowIndex}>
-                {result.columns.map((column, cellIndex) => (
-                  <td
-                    key={column}
-                    className={typeof row[cellIndex] === "number" ? "num" : ""}
-                  >
-                    {formatValue(row[cellIndex])}
-                  </td>
-                ))}
+                {result.columns.map((column, cellIndex) => {
+                  const label = formatValue(row[cellIndex]);
+                  return (
+                    <td key={column} className={typeof row[cellIndex] === "number" ? "num" : ""}>
+                      {cellIndex === drillIndex && selectCategory && drillValues.get(label) != null ? (
+                        <button
+                          type="button"
+                          className="btn btn--soft btn--small"
+                          aria-label={`Filter ${header(column)} by ${label}`}
+                          onClick={() => selectCategory(label)}
+                        >
+                          {label}
+                        </button>
+                      ) : label}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
