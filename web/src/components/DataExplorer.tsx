@@ -124,8 +124,9 @@ export default function DataExplorer({ version, onVersionPatched, onToast }: Pro
   const filteredRows = useMemo(() => {
     if (!preview) return [];
     const q = search.trim().toLowerCase();
-    if (!q) return preview.rows;
-    return preview.rows.filter((row) =>
+    const indexedRows = preview.rows.map((row, rowIndex) => ({ row, rowIndex }));
+    if (!q) return indexedRows;
+    return indexedRows.filter(({ row }) =>
       row.some((cell) => String(cell ?? "").toLowerCase().includes(q)),
     );
   }, [preview, search]);
@@ -476,7 +477,7 @@ export default function DataExplorer({ version, onVersionPatched, onToast }: Pro
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredRows.map((row, rowIndex) => (
+                  {filteredRows.map(({ row, rowIndex }) => (
                     <tr key={rowIndex}>
                       <td className="num muted">{offset + rowIndex + 1}</td>
                       {row.map((cell, cellIndex) => (
